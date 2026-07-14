@@ -3021,6 +3021,26 @@ describe("ProviderTransform.variants", () => {
     expect(result).toEqual({})
   })
 
+  test.each([
+    ["alibaba-cn/glm-5.2", "model"],
+    ["alibaba-cn/model", "glm-5p2"],
+  ])("glm-5.2 returns high and max reasoning effort variants", (id, apiID) => {
+    const model = createMockModel({
+      id,
+      providerID: "alibaba-cn",
+      api: {
+        id: apiID,
+        url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        npm: "@ai-sdk/openai-compatible",
+      },
+    })
+    const result = ProviderTransform.variants(model)
+    expect(result).toEqual({
+      high: { reasoningEffort: "high" },
+      max: { reasoningEffort: "max" },
+    })
+  })
+
   test("mistral returns empty object", () => {
     const model = createMockModel({
       id: "mistral/mistral-large",
