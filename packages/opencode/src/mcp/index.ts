@@ -4,6 +4,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv"
+import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation"
 import {
   CallToolResultSchema,
   type Tool as MCPToolDef,
@@ -135,6 +137,23 @@ function isMcpConfigured(entry: McpEntry): entry is ConfigMCP.Info {
 }
 
 const sanitize = (s: string) => s.replace(/[^a-zA-Z0-9_-]/g, "_")
+
+function createMcpSchemaValidator(): jsonSchemaValidator {
+  const validator = new AjvJsonSchemaValidator()
+  return {
+    getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
+      try {
+        return validator.getValidator<T>(schema)
+      } catch (error) {
+        log.warn("failed to compile MCP tool output schema; output validation disabled for this schema", {
+          id: schema.$id,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        return (input) => ({ valid: true, data: input as T, errorMessage: undefined })
+      }
+    },
+  }
+}
 
 // Convert MCP tool definition to AI SDK Tool type
 function convertMcpTool(mcpTool: MCPToolDef, client: MCPClient, timeout?: number): Tool {
@@ -273,7 +292,10 @@ export const layer = Layer.effect(
         (t) =>
           Effect.tryPromise({
             try: () => {
-              const client = new Client({ name: "mimocode", version: InstallationVersion })
+              const client = new Client(
+                { name: "mimocode", version: InstallationVersion },
+                { jsonSchemaValidator: createMcpSchemaValidator() },
+              )
               return withTimeout(client.connect(t), timeout).then(() => client)
             },
             catch: (e) => (e instanceof Error ? e : new Error(String(e))),

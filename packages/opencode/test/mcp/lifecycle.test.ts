@@ -6,7 +6,7 @@ import type { MCP as MCPNS } from "../../src/mcp/index"
 
 // Per-client state for controlling mock behavior
 interface MockClientState {
-  tools: Array<{ name: string; description?: string; inputSchema: object }>
+  tools: Array<{ name: string; description?: string; inputSchema: object; outputSchema?: object }>
   listToolsCalls: number
   listToolsShouldFail: boolean
   listToolsError: string
@@ -27,6 +27,7 @@ let connectError = "Mock transport cannot connect"
 let clientCreateCount = 0
 // Tracks how many times transport.close() is called across all mock transports
 let transportCloseCount = 0
+const outputValidators = new Map<string, (input: unknown) => { valid: boolean }>()
 
 function getOrCreateClientState(name?: string): MockClientState {
   const key = name ?? "default"
@@ -114,9 +115,13 @@ void mock.module("@modelcontextprotocol/sdk/client/index.js", () => ({
   Client: class MockClient {
     _state!: MockClientState
     transport: any
+    _jsonSchemaValidator?: {
+      getValidator: (schema: object) => (input: unknown) => { valid: boolean }
+    }
 
-    constructor(_opts: any) {
+    constructor(_opts: any, options?: { jsonSchemaValidator?: MockClient["_jsonSchemaValidator"] }) {
       clientCreateCount++
+      this._jsonSchemaValidator = options?.jsonSchemaValidator
     }
 
     async connect(transport: { start: () => Promise<void> }) {
@@ -134,6 +139,10 @@ void mock.module("@modelcontextprotocol/sdk/client/index.js", () => ({
       if (this._state) this._state.listToolsCalls++
       if (this._state?.listToolsShouldFail) {
         throw new Error(this._state.listToolsError)
+      }
+      for (const tool of this._state?.tools ?? []) {
+        if (!tool.outputSchema) continue
+        outputValidators.set(tool.name, this._jsonSchemaValidator!.getValidator(tool.outputSchema))
       }
       return { tools: this._state?.tools ?? [] }
     }
@@ -166,6 +175,7 @@ beforeEach(() => {
   connectError = "Mock transport cannot connect"
   clientCreateCount = 0
   transportCloseCount = 0
+  outputValidators.clear()
 })
 
 // Import after mocks
@@ -231,6 +241,49 @@ test(
       expect(Object.keys(toolsA).length).toBeGreaterThan(0)
       expect(Object.keys(toolsB).length).toBeGreaterThan(0)
       expect(serverState.listToolsCalls).toBe(1)
+    }),
+  ),
+)
+
+test(
+  "invalid output schema does not prevent MCP tools from loading",
+  withInstance({}, (mcp) =>
+    Effect.gen(function* () {
+      lastCreatedClientName = "schema-server"
+      const serverState = getOrCreateClientState("schema-server")
+      serverState.tools = [
+        {
+          name: "valid_tool",
+          inputSchema: { type: "object", properties: {} },
+          outputSchema: {
+            type: "object",
+            properties: { ok: { $ref: "#/$defs/Result" } },
+            required: ["ok"],
+            $defs: { Result: { type: "boolean" } },
+          },
+        },
+        {
+          name: "broken_tool",
+          inputSchema: { type: "object", properties: {} },
+          outputSchema: {
+            type: "object",
+            properties: { screen: { $ref: "#/$defs/ScreenInstance" } },
+          },
+        },
+      ]
+
+      const added = yield* mcp.add("schema-server", {
+        type: "local",
+        command: ["echo", "test"],
+      })
+
+      expect("status" in added.status ? added.status.status : added.status["schema-server"]?.status).toBe("connected")
+      expect(Object.keys(yield* mcp.tools())).toEqual(
+        expect.arrayContaining(["schema-server_valid_tool", "schema-server_broken_tool"]),
+      )
+      expect(outputValidators.get("valid_tool")?.({ ok: true }).valid).toBe(true)
+      expect(outputValidators.get("valid_tool")?.({}).valid).toBe(false)
+      expect(outputValidators.get("broken_tool")?.({ screen: {} }).valid).toBe(true)
     }),
   ),
 )
