@@ -2,7 +2,7 @@ import z from "zod"
 import * as nodeFs from "fs/promises"
 import * as nodeOs from "os"
 import * as nodePath from "path"
-import { and, Database, eq } from "../storage"
+import { and, Database, eq, ne, or } from "../storage"
 import { ProjectTable } from "./project.sql"
 import { SessionTable } from "../session/session.sql"
 import { Log } from "../util"
@@ -352,7 +352,15 @@ export const layer: Layer.Layer<
           d
             .update(SessionTable)
             .set({ project_id: data.id })
-            .where(and(eq(SessionTable.project_id, ProjectID.global), eq(SessionTable.directory, data.worktree)))
+            .where(
+              and(
+                ne(SessionTable.project_id, data.id),
+                or(
+                  eq(SessionTable.directory, directory),
+                  and(eq(SessionTable.project_id, ProjectID.global), eq(SessionTable.directory, data.worktree)),
+                ),
+              ),
+            )
             .run(),
         )
       }

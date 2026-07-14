@@ -7,6 +7,8 @@ import { ProjectID } from "../../src/project/schema"
 import { SessionID } from "../../src/session/schema"
 import { Log } from "../../src/util"
 import { $ } from "bun"
+import { mkdir } from "fs/promises"
+import path from "path"
 import { tmpdir, withTmpdirOutsideGit } from "../fixture/fixture"
 import { Effect } from "effect"
 
@@ -110,6 +112,46 @@ describe("migrateFromGlobal", () => {
     const row = Database.use((db) => db.select().from(SessionTable).where(eq(SessionTable.id, id)).get())
     expect(row).toBeDefined()
     expect(row!.project_id).toBe(project.id)
+  })
+
+  test("migrates sessions from a stale project ID", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const { project } = await run((svc) => svc.fromDirectory(tmp.path))
+    const stale = ProjectID.make(crypto.randomUUID())
+    Database.use((db) =>
+      db
+        .insert(ProjectTable)
+        .values({
+          id: stale,
+          worktree: tmp.path,
+          time_created: Date.now(),
+          time_updated: Date.now(),
+          sandboxes: [],
+        })
+        .run(),
+    )
+    const id = uid()
+    seed({ id, dir: tmp.path, project: stale })
+
+    await run((svc) => svc.fromDirectory(tmp.path))
+
+    const row = Database.use((db) => db.select().from(SessionTable).where(eq(SessionTable.id, id)).get())
+    expect(row?.project_id).toBe(project.id)
+  })
+
+  test("keeps migrating worktree sessions when started from a subdirectory", async () => {
+    await using tmp = await tmpdir({ git: true })
+    const { project } = await run((svc) => svc.fromDirectory(tmp.path))
+    ensureGlobal()
+    const id = uid()
+    seed({ id, dir: tmp.path, project: ProjectID.global })
+    const subdir = path.join(tmp.path, "src")
+    await mkdir(subdir)
+
+    await run((svc) => svc.fromDirectory(subdir))
+
+    const row = Database.use((db) => db.select().from(SessionTable).where(eq(SessionTable.id, id)).get())
+    expect(row?.project_id).toBe(project.id)
   })
 
   test("does not claim sessions with empty directory", async () => {
